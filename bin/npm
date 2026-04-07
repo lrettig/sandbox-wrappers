@@ -43,14 +43,25 @@ BWRAP=(
   --ro-bind /run/systemd/resolve /run/systemd/resolve
   # Home: empty by default — nothing visible unless explicitly listed below
   --tmpfs "$HOME"
-  # The specific Node installation this version of npm belongs to
-  --ro-bind "$NODE_INSTALL" "$NODE_INSTALL"
   # npm cache
   --bind "$HOME/.npm" "$HOME/.npm"
   # Project dir — read-write
   --bind "$PWD" "$PWD"
   --die-with-parent
 )
+
+# Detect global installs (-g / --global).
+# Global installs write to both $NODE_INSTALL/lib/node_modules and $NODE_INSTALL/bin,
+# so bind the entire node install read-write rather than read-only.
+IS_GLOBAL=0
+for arg in "$@"; do
+  [[ "$arg" == "-g" || "$arg" == "--global" ]] && IS_GLOBAL=1 && break
+done
+if [[ "$IS_GLOBAL" == "1" ]]; then
+  BWRAP+=(--bind "$NODE_INSTALL" "$NODE_INSTALL")
+else
+  BWRAP+=(--ro-bind "$NODE_INSTALL" "$NODE_INSTALL")
+fi
 
 [ "${SANDBOX_NO_NET:-0}"     = "1" ] && BWRAP+=(--unshare-net)
 [ "${SANDBOX_EXPOSE_SSH:-0}" = "1" ] && BWRAP+=(--ro-bind "$HOME/.ssh" "$HOME/.ssh")
