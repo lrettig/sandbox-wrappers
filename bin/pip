@@ -1,0 +1,46 @@
+#!/usr/bin/env bash
+# Sandboxed pip via bubblewrap. Same model as the npm wrapper.
+#
+# Important: `pip install <pkg>` without an active virtualenv will fail —
+# the mise Python site-packages dir is read-only, and ~/.local is hidden.
+# This is intentional. Always use a venv inside your project:
+#
+#   python -m venv .venv && source .venv/bin/activate
+#   pip install <pkg>    # installs into $PWD/.venv — writable and isolated
+#
+# Escape hatches:
+#   SANDBOX_NO_NET=1        — block network
+#   SANDBOX_EXPOSE_SSH=1    — expose ~/.ssh read-only
+
+set -euo pipefail
+
+SHIM_NAME=$(basename "$0")                # pip, pip3, or pip3.14
+TOOL_NAME="${SHIM_NAME%%.*}"              # normalize to "pip" for mise lookup
+REAL_PIP=$(mise which "$SHIM_NAME" 2>/dev/null || mise which pip 2>/dev/null) \
+  || { echo "sandbox/pip: 'mise which $SHIM_NAME' failed — is python active?" >&2; exit 1; }
+PYTHON_INSTALL=$(dirname "$(dirname "$REAL_PIP")")  # ~/.local/share/mise/installs/python/X.Y.Z
+
+mkdir -p "$HOME/.cache/pip"
+
+BWRAP=(
+  --ro-bind /usr /usr
+  --ro-bind /etc /etc
+  --symlink usr/lib /lib
+  --symlink usr/lib /lib64
+  --symlink usr/bin /bin
+  --symlink usr/bin /sbin
+  --proc /proc
+  --dev /dev
+  --tmpfs /tmp
+  --ro-bind /run/systemd/resolve /run/systemd/resolve
+  --tmpfs "$HOME"
+  --ro-bind "$PYTHON_INSTALL" "$PYTHON_INSTALL"
+  --bind    "$HOME/.cache/pip" "$HOME/.cache/pip"
+  --bind    "$PWD"              "$PWD"
+  --die-with-parent
+)
+
+[ "${SANDBOX_NO_NET:-0}"     = "1" ] && BWRAP+=(--unshare-net)
+[ "${SANDBOX_EXPOSE_SSH:-0}" = "1" ] && BWRAP+=(--ro-bind "$HOME/.ssh" "$HOME/.ssh")
+
+exec bwrap "${BWRAP[@]}" -- "$REAL_PIP" "$@"

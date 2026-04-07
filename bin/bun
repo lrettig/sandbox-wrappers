@@ -1,0 +1,31 @@
+#!/usr/bin/env bash
+# Sandboxed bun via bubblewrap. Same model as the npm wrapper.
+
+set -euo pipefail
+
+REAL_BUN="/usr/bin/bun"
+[ -x "$REAL_BUN" ] || { echo "sandbox/bun: $REAL_BUN not found" >&2; exit 1; }
+
+mkdir -p "$HOME/.bun/install/cache"
+
+BWRAP=(
+  --ro-bind /usr /usr
+  --ro-bind /etc /etc
+  --symlink usr/lib /lib
+  --symlink usr/lib /lib64
+  --symlink usr/bin /bin
+  --symlink usr/bin /sbin
+  --proc /proc
+  --dev /dev
+  --tmpfs /tmp
+  --ro-bind /run/systemd/resolve /run/systemd/resolve
+  --tmpfs "$HOME"
+  --bind "$HOME/.bun/install/cache" "$HOME/.bun/install/cache"
+  --bind "$PWD" "$PWD"
+  --die-with-parent
+)
+
+[ "${SANDBOX_NO_NET:-0}"     = "1" ] && BWRAP+=(--unshare-net)
+[ "${SANDBOX_EXPOSE_SSH:-0}" = "1" ] && BWRAP+=(--ro-bind "$HOME/.ssh" "$HOME/.ssh")
+
+exec bwrap "${BWRAP[@]}" -- "$REAL_BUN" "$@"

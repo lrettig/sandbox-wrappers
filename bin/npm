@@ -1,0 +1,58 @@
+#!/usr/bin/env bash
+# Sandboxed npm via bubblewrap.
+#
+# What the process can see:
+#   /usr, /etc                        — read-only (system libs, ssl certs, DNS)
+#   $HOME                             — empty tmpfs (invisible by default)
+#   ~/.local/share/mise/installs/node — read-only (the Node/npm runtime)
+#   ~/.npm                            — read-write (package cache)
+#   $PWD                              — read-write (your project)
+#
+# Everything else in $HOME (~/.ssh, ~/.aws, ~/.gitconfig, ~/.config, ...) is
+# invisible. A malicious postinstall script cannot read OR exfiltrate it.
+#
+# Escape hatches (use sparingly):
+#   SANDBOX_NO_NET=1        — block network (lockfile-only installs)
+#   SANDBOX_EXPOSE_SSH=1    — expose ~/.ssh read-only (private git deps)
+
+set -euo pipefail
+
+# Resolve the actual binary outside the sandbox (mise shim needs ~/.config/mise
+# which we intentionally hide, so we never invoke the shim inside bwrap)
+REAL_NPM=$(mise which npm 2>/dev/null) \
+  || { echo "sandbox/npm: 'mise which npm' failed — is node active?" >&2; exit 1; }
+NODE_INSTALL=$(dirname "$(dirname "$REAL_NPM")")  # ~/.local/share/mise/installs/node/X.Y.Z
+
+mkdir -p "$HOME/.npm"
+
+BWRAP=(
+  # System — read-only
+  --ro-bind /usr /usr
+  --ro-bind /etc /etc
+  # Arch compat symlinks (/bin, /lib etc. are symlinks to /usr/* on this system)
+  --symlink usr/lib /lib
+  --symlink usr/lib /lib64
+  --symlink usr/bin /bin
+  --symlink usr/bin /sbin
+  # Kernel interfaces
+  --proc /proc
+  --dev /dev
+  --tmpfs /tmp
+  # /etc/resolv.conf is a symlink to /run/systemd/resolve/stub-resolv.conf
+  # Mount that target so DNS resolution works inside the sandbox
+  --ro-bind /run/systemd/resolve /run/systemd/resolve
+  # Home: empty by default — nothing visible unless explicitly listed below
+  --tmpfs "$HOME"
+  # The specific Node installation this version of npm belongs to
+  --ro-bind "$NODE_INSTALL" "$NODE_INSTALL"
+  # npm cache
+  --bind "$HOME/.npm" "$HOME/.npm"
+  # Project dir — read-write
+  --bind "$PWD" "$PWD"
+  --die-with-parent
+)
+
+[ "${SANDBOX_NO_NET:-0}"     = "1" ] && BWRAP+=(--unshare-net)
+[ "${SANDBOX_EXPOSE_SSH:-0}" = "1" ] && BWRAP+=(--ro-bind "$HOME/.ssh" "$HOME/.ssh")
+
+exec bwrap "${BWRAP[@]}" -- "$REAL_NPM" "$@"
